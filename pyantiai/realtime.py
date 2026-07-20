@@ -35,7 +35,8 @@ class PollingRealtimeWatcher:
             for path, stamp in current.items():
                 if self.seen.get(path) != stamp:
                     result = self.scan_file(path)
-                    self.on_result(result)
+                    if result is not None:
+                        self.on_result(result)
             self.seen = current
             time.sleep(self.interval)
 

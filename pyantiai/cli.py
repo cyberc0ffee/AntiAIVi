@@ -31,6 +31,10 @@ def main(argv=None):
             return command_sysmon(args)
         if args.command == "server":
             return command_server(args)
+        if args.command == "gui":
+            from .desktop import run_desktop
+
+            return run_desktop()
         parser.print_help()
         return 0
     except KeyboardInterrupt:
@@ -76,6 +80,8 @@ def build_parser():
     server.add_argument("--db", default=str(DEFAULT_DB))
     server.add_argument("--api-key")
     server.add_argument("--jsonl")
+
+    sub.add_parser("gui", help="Open the local configuration window and tray icon.")
     return parser
 
 

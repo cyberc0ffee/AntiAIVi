@@ -27,6 +27,45 @@ Run the Python self-test:
 & "$env:USERPROFILE\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\python.exe" scripts\python_selftest.py
 ```
 
+## Local window and tray icon (Windows)
+
+Double-click `antiai-gui.cmd`, or run:
+
+```powershell
+.\antiai.cmd gui
+```
+
+The local window lets you choose watched folders, quarantine and VirusTotal options,
+and the optional EDR server. Closing the window hides it in the Windows notification
+area without stopping protection. Right-click the AntiAiVi icon to open the window,
+start or stop protection, or exit. Settings are stored locally in
+`.antiai/desktop.json`.
+
+When automatic quarantine is enabled, every subsequent file detection (score 40 or
+higher) is moved to `.antiai/quarantine_py`. Enabling it does not retroactively move
+files that were already scanned; modify or recreate the file to trigger a new scan.
+The desktop window displays the latest detection severity and score. Use `Gestisci
+quarantena` to inspect quarantined files and safely restore a selected item to its
+original path. The `?` buttons explain the VirusTotal and EDR configuration fields.
+The VirusTotal API key can be entered directly in the desktop window and is separate
+from the optional EDR API key. VirusTotal is not required: if its configuration is
+missing or invalid, the desktop app disables only that integration and keeps local
+protection active.
+
+The main desktop console keeps a persistent history in `.antiai/detections.json`.
+Every detected file shows its severity, score, current state, detection reasons, and
+the exact response taken by AntiAiVi. Double-click a row to manage that file. Files
+can be moved to quarantine or restored, but the desktop console never offers direct
+deletion. Folder, protection, VirusTotal, and EDR settings are kept in collapsible
+panels so only the section currently needed is visible.
+
+To safely test realtime detection, copy the harmless commented fixture after
+protection is active:
+
+```powershell
+Copy-Item .\examples\detection-test.ps1 "$env:USERPROFILE\Downloads\detection-test.ps1"
+```
+
 Use JSON output for automation:
 
 ```powershell

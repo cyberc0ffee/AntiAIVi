@@ -8,26 +8,24 @@ from .severity import signal
 
 
 class VirusTotalClient:
-    def __init__(self, config_path, force_enabled=False):
+    def __init__(self, config_path, force_enabled=False, api_key=None):
         path = Path(config_path)
-        if not path.exists() and not force_enabled:
+        if not path.exists() and not force_enabled and not api_key:
             self.enabled = False
             return
-        if not path.exists():
-            raise RuntimeError(f"VirusTotal config not found: {path}")
-        config = json.loads(path.read_text(encoding="utf-8"))
-        self.enabled = force_enabled or config.get("enabled") is True
-        self.api_key = os.environ.get("VIRUSTOTAL_API_KEY") or config.get("api_key", "")
+        config = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+        self.enabled = force_enabled or bool(api_key) or config.get("enabled") is True
+        self.api_key = api_key or os.environ.get("VIRUSTOTAL_API_KEY") or config.get("api_key", "")
         self.base_url = config.get("base_url", "https://www.virustotal.com/api/v3").rstrip("/")
         self.timeout = float(config.get("timeout_ms", 15000)) / 1000.0
         self.minimum_malicious = int(config.get("minimum_malicious", 1))
         self.minimum_suspicious = int(config.get("minimum_suspicious", 3))
         if self.enabled and (not self.api_key or "INSERISCI_LA_TUA_CHIAVE" in self.api_key):
-            raise RuntimeError(f"VirusTotal API key missing. Edit {path} or set VIRUSTOTAL_API_KEY.")
+            raise RuntimeError("Chiave API VirusTotal mancante. Inseriscila nella finestra di configurazione.")
 
     @classmethod
-    def maybe(cls, config_path, force_enabled=False):
-        client = cls(config_path, force_enabled=force_enabled)
+    def maybe(cls, config_path, force_enabled=False, api_key=None):
+        client = cls(config_path, force_enabled=force_enabled, api_key=api_key)
         return client if client.enabled else None
 
     def lookup(self, file_path, hashes, debug=False):

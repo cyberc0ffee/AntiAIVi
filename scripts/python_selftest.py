@@ -11,18 +11,38 @@ sys.path.insert(0, str(PROJECT_ROOT_FOR_IMPORTS))
 from pyantiai.behavior import replay_jsonl
 from pyantiai.cli import main
 from pyantiai.edr_server import EdrStore, create_http_server
+from pyantiai.detection_store import DetectionStore
 from pyantiai.ioc import IocStore
+from pyantiai.gui_config import ConfigStore, DesktopConfig
 from pyantiai.logshipper import LogShipper
 from pyantiai.paths import DEFAULT_IOC_DIR, DEFAULT_RULES_FILE, PROJECT_ROOT
 from pyantiai.realtime import PollingRealtimeWatcher
+from pyantiai.response import apply_response, list_quarantined_files, restore_quarantined_file
 from pyantiai.severity import decide
 from pyantiai.static_scan import StaticScanner
 from pyantiai.sysmon import convert_sysmon_event
+from pyantiai.virustotal import VirusTotalClient
 
 
 def run():
     ioc = IocStore(DEFAULT_IOC_DIR)
     scanner = StaticScanner(ioc, DEFAULT_RULES_FILE)
+    with tempfile.TemporaryDirectory() as tmp:
+        vt = VirusTotalClient.maybe(Path(tmp) / "missing.json", force_enabled=True, api_key="test-key")
+        assert vt.enabled is True
+        assert vt.api_key == "test-key"
+    fixture = scanner.scan_file(PROJECT_ROOT / "examples" / "detection-test.ps1")
+    fixture_detection = decide(PROJECT_ROOT / "examples" / "detection-test.ps1", fixture["signals"])
+    assert fixture_detection["score"] >= 40
+
+    with tempfile.TemporaryDirectory() as tmp:
+        config_path = Path(tmp) / "desktop.json"
+        config_store = ConfigStore(config_path)
+        config_store.save(DesktopConfig(watch_paths=[tmp], quarantine=True, interval=0.5))
+        loaded_config = config_store.load()
+        assert loaded_config.watch_paths == [tmp]
+        assert loaded_config.quarantine is True
+        assert loaded_config.interval == 0.5
 
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp) / "suspicious.ps1"
@@ -31,6 +51,22 @@ def run():
         detection = decide(path, result["signals"])
         assert detection["score"] >= 40
         assert any(item["category"] == "powershell_downloader" for item in result["signals"])
+        actions = apply_response(detection, file_path=path, quarantine=True, state_dir=Path(tmp) / "state")
+        detection_store = DetectionStore(Path(tmp) / "detections.json")
+        record = detection_store.add_result({**result, "detection": detection, "actions": actions})
+        assert record["status"] == "quarantined"
+        assert detection_store.list()[0]["file"] == str(path)
+        assert any(item["type"] == "quarantine_file" and item["status"] == "completed" for item in actions)
+        assert not path.exists()
+        quarantined = list_quarantined_files(Path(tmp) / "state")
+        assert len(quarantined) == 1
+        assert quarantined[0]["detection_severity"] == detection["severity"]
+        restored = restore_quarantined_file(quarantined[0]["id"], Path(tmp) / "state")
+        assert detection_store.update_by_quarantine(quarantined[0]["id"], status="restored")
+        assert detection_store.list()[0]["status"] == "restored"
+        assert restored == path
+        assert path.exists()
+        assert list_quarantined_files(Path(tmp) / "state") == []
 
     replay = replay_jsonl(PROJECT_ROOT / "examples" / "events.jsonl", ioc)
     assert replay["detection"]["score"] >= 100
