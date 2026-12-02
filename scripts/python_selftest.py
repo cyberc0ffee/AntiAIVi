@@ -64,7 +64,7 @@ def run():
         restored = restore_quarantined_file(quarantined[0]["id"], Path(tmp) / "state")
         assert detection_store.update_by_quarantine(quarantined[0]["id"], status="restored")
         assert detection_store.list()[0]["status"] == "restored"
-        assert restored == path
+        assert restored.resolve() == path.resolve()  # 8.3 short names (RUNNER~1) expand
         assert path.exists()
         assert list_quarantined_files(Path(tmp) / "state") == []
 
