@@ -14,18 +14,26 @@ The main CLI now runs through Python so Windows/Sysmon collectors can be integra
 
 ## Quick Start
 
+Requirements: Windows with Python 3.10 or later (the standard python.org installer includes
+Tk for the desktop window). No other package is needed to run AntiAiVi.
+
 ```powershell
 .\antiai.cmd scan C:\path\to\file-or-folder
 .\antiai.cmd replay examples\events.jsonl
 .\antiai.cmd watch C:\path\to\folder
 ```
 
-Run the Python self-test:
+## Tests
 
 ```powershell
-.\antiai.cmd scan examples\events.jsonl --debug
-& "$env:USERPROFILE\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\python.exe" scripts\python_selftest.py
+python -m pip install -r requirements-dev.txt
+python -m pytest                     # unit and integration tests (tests/)
+ruff check .                         # lint
+python scripts\python_selftest.py    # end-to-end self-test
 ```
+
+The tests only use harmless fixtures and never execute the files they scan. GitHub Actions
+runs them on Windows and Linux at every push.
 
 ## Local window and tray icon (Windows)
 
@@ -42,11 +50,18 @@ start or stop protection, or exit. Settings are stored locally in
 `.antiai/desktop.json`.
 
 When automatic quarantine is enabled, every subsequent file detection (score 40 or
-higher) is moved to `.antiai/quarantine_py`. Enabling it does not retroactively move
+higher) is moved to `.antiai/quarantine_py`. Quarantined files are stored XOR-ed with a
+random per-file key, without their name or extension: they cannot be opened or run by
+mistake and other antivirus products do not see the original bytes. This neutralises the
+file; it does not keep it secret (the key is in the metadata next to it). A file that is
+still open (for example a download in progress) is left in place and the failure is shown.
+Enabling quarantine does not retroactively move
 files that were already scanned; modify or recreate the file to trigger a new scan.
 The desktop window displays the latest detection severity and score. Use `Gestisci
 quarantena` to inspect quarantined files and safely restore a selected item to its
-original path. The `?` buttons explain the VirusTotal and EDR configuration fields.
+original path. A restored file is trusted from then on (its SHA-256 is added to
+`.antiai/allowlist.json`), so it is not quarantined again; a modified copy is scanned
+normally. The `?` buttons explain the VirusTotal and EDR configuration fields.
 The VirusTotal API key can be entered directly in the desktop window and is separate
 from the optional EDR API key. VirusTotal is not required: if its configuration is
 missing or invalid, the desktop app disables only that integration and keeps local
@@ -80,7 +95,7 @@ Show every static check performed on a file:
 .\antiai.cmd scan C:\path\to\file --debug --json
 ```
 
-VirusTotal hash lookup is available but disabled by default. Put your API key in `config/virustotal.json`, then run:
+VirusTotal hash lookup is available but disabled by default. Copy `config/virustotal.example.json` to `config/virustotal.json` (it is not tracked by git, so your key stays local) and put your API key in it, then run:
 
 ```powershell
 .\antiai.cmd scan C:\path\to\file --virustotal
@@ -97,6 +112,8 @@ Realtime protection watches folders and scans files when they are created or mod
 .\antiai.cmd watch C:\Users\admin\Downloads --quarantine
 .\antiai.cmd watch C:\Users\admin\Downloads --initial-scan
 ```
+
+The `.antiai` folder (quarantine, history, settings) is never scanned, even inside a watched folder. Only the first 32 MB of each file are analysed (hashes always cover the whole file), so large ISO or video files do not slow down protection. A file that cannot be read (locked, deleted while scanning) is reported and scanned again when it changes: it never stops protection.
 
 The current realtime mode protects the filesystem. Process, registry, memory, and network telemetry still require a Windows ETW/Sysmon collector.
 
@@ -182,7 +199,7 @@ Behavioral replay:
 
 Response and update:
 
-- AES-256-GCM quarantine store with metadata.
+- Quarantine that neutralises files (XOR with a random key, no name or extension), with metadata, an integrity check on restore and an allowlist of restored files. (The JavaScript reference in `src/` uses AES-256-GCM.)
 - Update manifest validation with optional Ed25519 signature verification.
 - Scoring thresholds matching the supplied design.
 

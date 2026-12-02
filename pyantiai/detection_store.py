@@ -81,9 +81,16 @@ class DetectionStore:
             return []
         try:
             data = json.loads(self.path.read_text(encoding="utf-8"))
-            return data if isinstance(data, list) else []
+            if isinstance(data, list):
+                return data
         except (OSError, ValueError, TypeError):
-            return []
+            pass
+        # unreadable history: keep a copy instead of overwriting it with the next detection
+        try:
+            os.replace(self.path, self.path.with_name(f"{self.path.name}.corrupt-{int(time.time())}"))
+        except OSError:
+            pass
+        return []
 
     def _save(self, records):
         self.path.parent.mkdir(parents=True, exist_ok=True)

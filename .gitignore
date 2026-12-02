@@ -1,8 +1,16 @@
+# local state: quarantine, detections, allowlist, settings with API keys, EDR database
 .antiai/
 .tmp/
 config/virustotal.json
-__pycache__/
-*.pyc
 
+# Python
 __pycache__/
 *.pyc
+.venv/
+.pytest_cache/
+.ruff_cache/
+
+# tools and analyses of other projects kept in this folder
+.tools/
+.analysis/
+.agents/

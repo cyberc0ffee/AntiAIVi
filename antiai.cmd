@@ -5,8 +5,10 @@ set "PROJECT_DIR=%~dp0"
 set "BUNDLED_PYTHON=%USERPROFILE%\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\python.exe"
 set "BUNDLED_NODE=%USERPROFILE%\.cache\codex-runtimes\codex-primary-runtime\dependencies\node\bin\node.exe"
 
-if exist "%BUNDLED_PYTHON%" (
-  "%BUNDLED_PYTHON%" "%PROJECT_DIR%antiai.py" %*
+rem the py launcher first: "python" may be the Microsoft Store stub when Python is missing
+where py >nul 2>nul
+if %ERRORLEVEL% EQU 0 (
+  py -3 "%PROJECT_DIR%antiai.py" %*
   exit /b !ERRORLEVEL!
 )
 
@@ -16,9 +18,8 @@ if %ERRORLEVEL% EQU 0 (
   exit /b !ERRORLEVEL!
 )
 
-where py >nul 2>nul
-if %ERRORLEVEL% EQU 0 (
-  py "%PROJECT_DIR%antiai.py" %*
+if exist "%BUNDLED_PYTHON%" (
+  "%BUNDLED_PYTHON%" "%PROJECT_DIR%antiai.py" %*
   exit /b !ERRORLEVEL!
 )
 

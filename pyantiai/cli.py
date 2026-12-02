@@ -1,5 +1,6 @@
 import argparse
 import json
+import os
 import signal as signal_module
 import sys
 from pathlib import Path
@@ -10,8 +11,8 @@ from .ioc import IocStore
 from .logshipper import LogShipper
 from .paths import DEFAULT_IOC_DIR, DEFAULT_RULES_FILE, DEFAULT_STATE_DIR, DEFAULT_VIRUSTOTAL_CONFIG
 from .realtime import PollingRealtimeWatcher
-from .response import apply_response
 from .severity import decide
+from .engine import scan_and_respond
 from .static_scan import StaticScanner
 from .sysmon import collect_sysmon
 from .virustotal import VirusTotalClient
@@ -107,16 +108,22 @@ def command_scan(args):
     scanner = create_scanner(args)
     shipper = create_shipper(args)
     results = []
+    errors = []
     for target in args.targets:
-        for file_path in walk_files(Path(target)):
-            result = scan_one(scanner, file_path, args)
+        for file_path in walk_files(Path(target), exclude=[Path(args.state_dir)]):
+            try:
+                result = scan_one(scanner, file_path, args)
+            except OSError as error:  # unreadable or vanished file: report it and go on
+                errors.append({"file": str(file_path), "error": str(error)})
+                print(f"Warning: cannot scan {file_path}: {error}", file=sys.stderr)
+                continue
             results.append(result)
             ship_log(shipper, {"type": "scan.result", "result": result, "detection": result["detection"]})
             if not args.json:
                 print_scan(result, debug=args.debug)
     if args.json:
         print(json.dumps(results, indent=2))
-    return 0
+    return 2 if errors else 0
 
 
 def command_watch(args):
@@ -146,6 +153,8 @@ def command_watch(args):
         initial_scan=args.initial_scan,
         on_heartbeat=on_heartbeat if shipper.enabled else None,
         heartbeat_interval=args.heartbeat_interval,
+        exclude=[args.state_dir],
+        on_error=lambda path, error: print(f"Warning: cannot scan {path}: {error}", file=sys.stderr, flush=True),
     )
     stopped = {"value": False}
 
@@ -235,23 +244,29 @@ def ship_log(shipper, event):
 
 
 def scan_one(scanner, file_path, args):
-    result = scanner.scan_file(file_path, debug=args.debug)
-    detection = decide(file_path, result["signals"])
-    actions = apply_response(detection, file_path=file_path, quarantine=args.quarantine, state_dir=args.state_dir)
-    if args.debug:
-        result.setdefault("debug_trace", []).append({"check": "decision.scoring", "status": "clean" if detection["action"] == "allow" else "hit", "message": "Signals were scored and mapped to a response threshold.", "details": {"total_score": detection["score"], "severity": detection["severity"], "action": detection["action"]}})
-        result["debug_trace"].append({"check": "response.actions", "status": "ok" if actions else "skipped", "message": "Response actions were planned or applied." if actions else "No response action needed.", "details": {"actions": [f"{item['type']}:{item['status']}" for item in actions]}})
-    return {**result, "detection": detection, "actions": actions}
+    return scan_and_respond(scanner, file_path, quarantine=args.quarantine, state_dir=args.state_dir, debug=args.debug)
 
 
-def walk_files(target):
-    target = Path(target)
+def walk_files(target, exclude=()):
+    """Files under target, skipping the excluded folders (the quarantine and state folder)."""
+    target = Path(target).resolve()
+    excluded = [Path(item).resolve() for item in exclude]
+
+    def is_excluded(path):
+        return any(path == item or item in path.parents for item in excluded)
+
+    if is_excluded(target):
+        return
     if target.is_file():
         yield target
     elif target.is_dir():
-        for path in target.rglob("*"):
-            if path.is_file():
-                yield path
+        for folder, dirs, files in os.walk(target):
+            base = Path(folder)
+            dirs[:] = [name for name in dirs if not is_excluded(base / name)]
+            for name in files:
+                path = base / name
+                if path.is_file():
+                    yield path
 
 
 def print_scan(result, debug=False, prefix=""):

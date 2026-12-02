@@ -12,13 +12,12 @@ from .ioc import IocStore
 from .logshipper import LogShipper
 from .paths import DEFAULT_IOC_DIR, DEFAULT_RULES_FILE, DEFAULT_STATE_DIR, DEFAULT_VIRUSTOTAL_CONFIG, PROJECT_ROOT
 from .realtime import PollingRealtimeWatcher
+from .engine import scan_and_respond
 from .response import (
-    apply_response,
     list_quarantined_files,
     quarantine_file,
     restore_quarantined_file,
 )
-from .severity import decide
 from .static_scan import StaticScanner
 from .virustotal import VirusTotalClient
 from .windows_tray import WindowsTrayIcon
@@ -331,6 +330,12 @@ class DesktopApp:
     def start_protection(self):
         if self.running:
             return
+        if self.worker and self.worker.is_alive():
+            # the previous watcher finishes the file it is scanning before a new one starts
+            self.worker.join(timeout=5)
+            if self.worker.is_alive():
+                messagebox.showwarning("AntiAiVi", "La protezione si sta ancora fermando: riprova tra qualche secondo.")
+                return
         config = self.read_form()
         missing = [item for item in config.watch_paths if not Path(item).exists()]
         if not config.watch_paths or missing:
@@ -360,15 +365,9 @@ class DesktopApp:
                 expiry = self.release_suppression.pop(resolved, None)
                 if expiry and expiry >= time.monotonic():
                     return None
-                result = scanner.scan_file(path)
-                detection = decide(path, result["signals"])
-                actions = apply_response(
-                    detection,
-                    file_path=path,
-                    quarantine=self.quarantine_enabled,
-                    state_dir=DEFAULT_STATE_DIR,
+                return scan_and_respond(
+                    scanner, path, quarantine=self.quarantine_enabled, state_dir=DEFAULT_STATE_DIR
                 )
-                return {**result, "detection": detection, "actions": actions}
 
             def on_result(result):
                 if shipper.enabled:
@@ -387,6 +386,8 @@ class DesktopApp:
                 initial_scan=config.initial_scan,
                 on_heartbeat=on_heartbeat if shipper.enabled else None,
                 heartbeat_interval=config.heartbeat_interval,
+                exclude=[DEFAULT_STATE_DIR],
+                on_error=lambda path, error: self.events.put(("scan_error", path, str(error))),
             )
             self.running = True
             self.worker = threading.Thread(target=self._watch, name="AntiAiViProtection", daemon=True)
@@ -449,6 +450,11 @@ class DesktopApp:
                     messagebox.showerror("AntiAiVi", f"La protezione si è fermata:\n{event[1]}")
                 elif isinstance(event, tuple) and event[0] == "scan":
                     self._handle_scan_result(event[1])
+                elif isinstance(event, tuple) and event[0] == "scan_error":
+                    self.activity_label.configure(
+                        text=f"Impossibile analizzare {Path(event[1]).name}: {event[2]} (verrà riprovato quando cambia)",
+                        foreground="#9c6500",
+                    )
         except queue.Empty:
             pass
         if not self.exiting:
@@ -657,6 +663,8 @@ def format_threat_details(record):
     else:
         lines.append("• Ha registrato il rilevamento senza modificare o cancellare il file.")
     for action in record.get("actions", []):
+        if action.get("type") == "quarantine_file" and action.get("status") == "failed":
+            lines.append(f"• Non è riuscito a spostarlo in quarantena: {action.get('note', '')}")
         if action.get("type") == "suspend_process" and action.get("status") == "planned":
             lines.append("• La sospensione del processo è stata solo proposta: il prototipo non l'ha eseguita.")
         elif action.get("type") == "terminate_process" and action.get("status") == "planned":

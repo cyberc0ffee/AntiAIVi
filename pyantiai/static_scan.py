@@ -2,6 +2,7 @@ import hashlib
 import json
 import math
 import re
+from collections import Counter
 from pathlib import Path
 
 from .severity import signal
@@ -21,6 +22,10 @@ SUSPICIOUS_IMPORTS = [
     "SetWindowsHookEx",
 ]
 PACKER_MARKERS = ["UPX0", "UPX1", "Themida", "VMProtect", "ASPack"]
+# Only the start of a file is analysed (hashes always cover the whole file): a multi-GB ISO
+# or video in Downloads must not exhaust memory or block realtime protection.
+CONTENT_LIMIT = 32 * 1024 * 1024
+RULES_WINDOW = 10 * 1024 * 1024
 SCRIPT_RULES = [
     ("powershell_encoded_command", 30, "high", {".ps1", ".bat", ".cmd"}, re.compile(r"(?:-|/)(?:enc|encodedcommand)\s+[A-Za-z0-9+/=]{20,}", re.I), "PowerShell encoded command detected."),
     ("powershell_downloader", 35, "high", {".ps1"}, re.compile(r"\b(?:IEX|Invoke-Expression)\b[\s\S]{0,120}\b(?:DownloadString|Invoke-WebRequest|curl|wget)\b", re.I), "PowerShell download-and-execute pattern detected."),
@@ -47,6 +52,8 @@ class StaticScanner:
     def scan_file(self, file_path, debug=False):
         path = Path(file_path)
         stat = path.stat()
+        with path.open("rb") as handle:
+            content = handle.read(CONTENT_LIMIT)
         trace = []
         if debug:
             trace.append({"check": "file.stat", "status": "ok", "message": "File metadata loaded.", "details": {"size": stat.st_size, "modified": stat.st_mtime}})
@@ -74,15 +81,15 @@ class StaticScanner:
             if debug:
                 trace.append({"check": "virustotal.config", "status": "skipped", "message": "VirusTotal lookup is disabled.", "details": {}})
 
-        yara = self._scan_yara_lite(path, debug)
+        yara = self._scan_yara_lite(path, debug, content)
         signals.extend(yara["signals"])
         trace.extend(yara["debug"])
 
-        pe = self._scan_pe(path, debug)
+        pe = self._scan_pe(path, debug, content, stat.st_size)
         signals.extend(pe["signals"])
         trace.extend(pe["debug"])
 
-        script = self._scan_script(path, debug)
+        script = self._scan_script(path, debug, content)
         signals.extend(script["signals"])
         trace.extend(script["debug"])
 
@@ -98,16 +105,17 @@ class StaticScanner:
             result["debug_trace"] = trace
         return result
 
-    def _scan_yara_lite(self, path, debug):
-        data = path.read_bytes()[: 10 * 1024 * 1024]
+    def _scan_yara_lite(self, path, debug, content=None):
+        data = (content if content is not None else path.read_bytes())[:RULES_WINDOW]
         latin = data.decode("latin1", errors="ignore")
         utf8 = data.decode("utf-8", errors="ignore")
+        latin_lower = latin.lower()
         signals = []
         trace = []
         if debug:
             trace.append({"check": "yara-lite.scan-window", "status": "ok", "message": "Loaded file bytes for YARA-lite matching.", "details": {"rules_loaded": len(self.rules), "bytes_scanned": len(data)}})
         for rule in self.rules:
-            results = [match_pattern(pattern, latin, utf8) for pattern in rule.get("patterns", [])]
+            results = [match_pattern(pattern, latin, utf8, data, latin_lower) for pattern in rule.get("patterns", [])]
             matched = all(results) if rule.get("match") == "all" else any(results)
             matched_patterns = [rule.get("patterns", [])[idx].get("text") or rule.get("patterns", [])[idx].get("regex") or rule.get("patterns", [])[idx].get("hex") for idx, ok in enumerate(results) if ok]
             if debug:
@@ -116,7 +124,7 @@ class StaticScanner:
                 signals.append(signal("static.yara-lite", rule.get("category", "signature"), int(rule.get("score", 50)), path, f"Rule matched: {rule.get('name', rule.get('id', 'unnamed'))}.", rule.get("severity"), {"rule_id": rule.get("id"), "matched_patterns": matched_patterns}))
         return {"signals": signals, "debug": trace}
 
-    def _scan_script(self, path, debug):
+    def _scan_script(self, path, debug, content=None):
         extension = path.suffix.lower()
         trace = []
         signals = []
@@ -124,7 +132,7 @@ class StaticScanner:
             if debug:
                 trace.append({"check": "script.extension", "status": "skipped", "message": "File extension is not handled by the script analyzer.", "details": {"extension": extension or "(none)"}})
             return {"signals": signals, "debug": trace}
-        content = path.read_text(encoding="utf-8", errors="ignore")
+        content = (content if content is not None else path.read_bytes()).decode("utf-8", errors="ignore")
         if debug:
             trace.append({"check": "script.extension", "status": "ok", "message": "File extension is handled by the script analyzer.", "details": {"extension": extension}})
         for category, score, severity, extensions, regex, message in SCRIPT_RULES:
@@ -139,8 +147,9 @@ class StaticScanner:
                 signals.append(signal("static.script", category, score, path, message, severity, {"extension": extension}))
         return {"signals": signals, "debug": trace}
 
-    def _scan_pe(self, path, debug):
-        data = path.read_bytes()
+    def _scan_pe(self, path, debug, content=None, file_size=None):
+        data = content if content is not None else path.read_bytes()
+        file_size = len(data) if file_size is None else file_size
         trace = []
         signals = []
         details = None
@@ -153,7 +162,7 @@ class StaticScanner:
             if debug:
                 trace.append({"check": "pe.format", "status": "skipped", "message": "MZ header found but PE signature is missing.", "details": {}})
             return {"signals": signals, "debug": trace, "details": details}
-        details = parse_pe(data, pe_offset)
+        details = parse_pe(data, pe_offset, file_size)
         if debug:
             trace.append({"check": "pe.format", "status": "ok", "message": "Portable Executable headers detected.", "details": {"section_count": len(details["sections"]), "has_embedded_signature": details["has_embedded_signature"]}})
         high_entropy = [item for item in details["sections"] if item["entropy"] > 7.2 and item["raw_size"] > 0]
@@ -184,34 +193,42 @@ def hash_file(path):
     return {name: item.hexdigest() for name, item in hashes.items()}
 
 
-def match_pattern(pattern, latin, utf8):
+def match_pattern(pattern, latin, utf8, data=None, latin_lower=None):
     if "text" in pattern:
-        haystack = latin.lower() if pattern.get("nocase") else latin
-        needle = pattern["text"].lower() if pattern.get("nocase") else pattern["text"]
-        return needle in haystack
+        if pattern.get("nocase"):
+            haystack = latin_lower if latin_lower is not None else latin.lower()
+            return pattern["text"].lower() in haystack
+        return pattern["text"] in latin
     if "regex" in pattern:
         flags = re.I if pattern.get("nocase") else 0
         return re.search(pattern["regex"], utf8, flags) is not None
     if "hex" in pattern:
-        return re.sub(r"[^a-fA-F0-9]", "", pattern["hex"]).lower() in latin.encode("latin1", errors="ignore").hex()
+        try:
+            needle = bytes.fromhex(re.sub(r"[^a-fA-F0-9]", "", pattern["hex"]))
+        except ValueError:  # odd number of digits: not a valid byte sequence
+            return False
+        # search bytes, not their hex text: "0230" must not match the bytes 10 23 0f
+        haystack = data if data is not None else latin.encode("latin1", errors="ignore")
+        return bool(needle) and needle in haystack
     return False
+
+
+ENTROPY_SAMPLE = 8 * 1024 * 1024
 
 
 def entropy(data):
     if not data:
         return 0.0
-    counts = [0] * 256
-    for byte in data:
-        counts[byte] += 1
+    total = len(data)
     value = 0.0
-    for count in counts:
-        if count:
-            p = count / len(data)
-            value -= p * math.log2(p)
+    for count in Counter(data).values():
+        p = count / total
+        value -= p * math.log2(p)
     return value
 
 
-def parse_pe(data, pe_offset):
+def parse_pe(data, pe_offset, file_size=None):
+    file_size = len(data) if file_size is None else file_size
     file_header = pe_offset + 4
     sections_count = int.from_bytes(data[file_header + 2:file_header + 4], "little")
     optional_size = int.from_bytes(data[file_header + 16:file_header + 18], "little")
@@ -230,6 +247,8 @@ def parse_pe(data, pe_offset):
         name = data[offset:offset + 8].split(b"\0", 1)[0].decode("ascii", errors="ignore")
         raw_size = int.from_bytes(data[offset + 16:offset + 20], "little")
         raw_ptr = int.from_bytes(data[offset + 20:offset + 24], "little")
-        body = data[raw_ptr:raw_ptr + raw_size] if raw_ptr and raw_ptr + raw_size <= len(data) else b""
+        # sections beyond the analysed window are measured on the part that was read
+        in_file = raw_ptr and raw_ptr + raw_size <= file_size
+        body = data[raw_ptr:raw_ptr + min(raw_size, ENTROPY_SAMPLE)] if in_file else b""
         sections.append({"name": name, "raw_size": raw_size, "entropy": round(entropy(body), 3)})
     return {"sections": sections, "has_embedded_signature": signature_offset > 0 and signature_size > 0}

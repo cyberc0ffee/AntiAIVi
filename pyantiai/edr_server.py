@@ -1,3 +1,4 @@
+import hmac
 import json
 import sqlite3
 from contextlib import closing
@@ -10,6 +11,27 @@ from .paths import DEFAULT_STATE_DIR
 
 
 DEFAULT_DB = DEFAULT_STATE_DIR / "server" / "edr.sqlite"
+MAX_BODY_BYTES = 10 * 1024 * 1024  # one POST; agents send far less
+
+
+class BadRequest(ValueError):
+    """Client error: answered with 400 instead of a server traceback."""
+
+
+def as_int(value, name, fallback=None):
+    if value is None or value == "":
+        return fallback
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        raise BadRequest(f"{name} must be an integer") from None
+
+
+def optional_score(value):
+    try:
+        return int(value) if value is not None else None
+    except (TypeError, ValueError):
+        return None  # a malformed score from an agent must not reject the whole batch
 
 
 class EdrStore:
@@ -98,7 +120,7 @@ class EdrStore:
                     agent_id,
                     event_type,
                     severity,
-                    int(score) if score is not None else None,
+                    optional_score(score),
                     action,
                     json.dumps(payload, ensure_ascii=False),
                 )
@@ -133,7 +155,7 @@ class EdrStore:
         return len(rows) + len(heartbeats)
 
     def query(self, limit=100, agent_id=None, event_type=None, min_score=None):
-        limit = max(1, min(int(limit), 1000))
+        limit = max(1, min(as_int(limit, "limit", 100), 1000))
         clauses = []
         params = []
         if agent_id:
@@ -144,7 +166,7 @@ class EdrStore:
             params.append(event_type)
         if min_score is not None:
             clauses.append("score >= ?")
-            params.append(int(min_score))
+            params.append(as_int(min_score, "min_score"))
         where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         sql = (
             "SELECT id, received_at, agent_id, event_type, severity, score, action, payload_json "
@@ -256,6 +278,9 @@ def run_server(host="127.0.0.1", port=8765, db_path=DEFAULT_DB, api_key=None, js
         print("API key authentication: enabled")
     else:
         print("API key authentication: disabled")
+        if host not in {"127.0.0.1", "localhost", "::1"}:
+            print("WARNING: no API key and listening beyond this computer: anyone on the network "
+                  "can read and write the events. Start it with --api-key.")
     try:
         server.serve_forever()
     except KeyboardInterrupt:
@@ -280,6 +305,24 @@ class EdrRequestHandler(BaseHTTPRequestHandler):
     server_version = "AntiAiViEDR/0.1"
 
     def do_GET(self):
+        self._safely(self._get)
+
+    def do_POST(self):
+        self._safely(self._post)
+
+    def _safely(self, handler):
+        try:
+            handler()
+        except BadRequest as error:
+            self.json_response(400, {"error": str(error)})
+        except Exception as error:  # noqa: BLE001 - answer 500 instead of dropping the connection
+            print(f"Error while handling {self.command} {urlparse(self.path).path}: {error!r}")
+            try:
+                self.json_response(500, {"error": "internal_error"})
+            except OSError:
+                pass
+
+    def _get(self):
         parsed = urlparse(self.path)
         if parsed.path in {"/", "/dashboard"}:
             return self.html_response(200, dashboard_html(auth_enabled=bool(self.api_key)))
@@ -299,8 +342,8 @@ class EdrRequestHandler(BaseHTTPRequestHandler):
             if not self.authorized():
                 return self.json_response(401, {"error": "unauthorized"})
             query = parse_qs(parsed.query)
-            green_seconds = int(first(query.get("green_seconds"), 180))
-            yellow_seconds = int(first(query.get("yellow_seconds"), 1800))
+            green_seconds = as_int(first(query.get("green_seconds")), "green_seconds", 180)
+            yellow_seconds = as_int(first(query.get("yellow_seconds")), "yellow_seconds", 1800)
             agents = self.store.agents(green_seconds=green_seconds, yellow_seconds=yellow_seconds)
             return self.json_response(
                 200,
@@ -320,7 +363,7 @@ class EdrRequestHandler(BaseHTTPRequestHandler):
                 return self.json_response(401, {"error": "unauthorized"})
             query = parse_qs(parsed.query)
             events = self.store.query(
-                limit=int(first(query.get("limit"), 100)),
+                limit=first(query.get("limit"), 100),
                 agent_id=first(query.get("agent_id")),
                 event_type=first(query.get("type")),
                 min_score=first(query.get("min_score")),
@@ -332,18 +375,23 @@ class EdrRequestHandler(BaseHTTPRequestHandler):
             return self.json_response(200, {"events": events, "agent": agent})
         return self.json_response(404, {"error": "not_found"})
 
-    def do_POST(self):
+    def _post(self):
         parsed = urlparse(self.path)
         if parsed.path != "/api/v1/events":
             return self.json_response(404, {"error": "not_found"})
         if not self.authorized():
             return self.json_response(401, {"error": "unauthorized"})
 
-        length = int(self.headers.get("Content-Length", "0"))
+        length = as_int(self.headers.get("Content-Length"), "Content-Length", 0)
+        if length < 0:
+            raise BadRequest("invalid Content-Length")
+        if length > MAX_BODY_BYTES:
+            self.close_connection = True  # the body is not read
+            return self.json_response(413, {"error": "payload_too_large", "max_bytes": MAX_BODY_BYTES})
         raw = self.rfile.read(length)
         try:
             body = json.loads(raw.decode("utf-8"))
-        except json.JSONDecodeError as error:
+        except (UnicodeDecodeError, json.JSONDecodeError) as error:
             return self.json_response(400, {"error": f"invalid_json: {error}"})
 
         if isinstance(body, list):
@@ -364,7 +412,9 @@ class EdrRequestHandler(BaseHTTPRequestHandler):
     def authorized(self):
         if not self.api_key:
             return True
-        return self.headers.get("X-API-Key") == self.api_key
+        provided = self.headers.get("X-API-Key") or ""
+        # constant time: the comparison must not reveal how many characters were right
+        return hmac.compare_digest(provided.encode("utf-8"), self.api_key.encode("utf-8"))
 
     def json_response(self, status, payload):
         body = json.dumps(payload, ensure_ascii=False, indent=2).encode("utf-8")

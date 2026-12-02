@@ -1,0 +1,19 @@
+[project]
+name = "antiaivi"
+version = "0.2.0"
+description = "Experimental open source antivirus/EDR prototype for defensive research"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "-q"
+
+[tool.ruff]
+line-length = 250
+extend-exclude = [".tools", ".analysis", ".venv"]
+
+[tool.ruff.lint]
+# syntax errors and pyflakes (undefined names, unused imports...)
+select = ["E9", "F"]

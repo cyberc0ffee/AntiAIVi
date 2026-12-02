@@ -1,5 +1,6 @@
 import json
 import subprocess
+import sys
 import time
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -7,35 +8,57 @@ from pathlib import Path
 
 SYSMON_LOG = "Microsoft-Windows-Sysmon/Operational"
 NS = {"e": "http://schemas.microsoft.com/win/2004/08/events/event"}
+MAX_SEEN = 200_000  # record IDs remembered to skip duplicates between polls
 
 
-def collect_sysmon(out_path, since_minutes=10, follow=False, interval=5, on_events=None):
+def collect_sysmon(out_path, since_minutes=10, follow=False, interval=5, on_events=None, query=None):
+    """Writes Sysmon events as JSONL; with follow=True it keeps polling until interrupted.
+
+    In follow mode a failed query (event log busy, service restarting) is reported and
+    retried instead of ending the collection.
+    """
+    query = query or query_sysmon_xml
     out = Path(out_path)
     out.parent.mkdir(parents=True, exist_ok=True)
-    seen = set()
+    seen = {}  # insertion-ordered: the oldest IDs are dropped first
+    total = 0
     while True:
-        events = query_sysmon_xml(since_minutes)
+        try:
+            events = query(since_minutes)
+        except RuntimeError as error:
+            if not follow:
+                raise
+            print(f"Warning: Sysmon query failed, retrying: {error}", file=sys.stderr, flush=True)
+            time.sleep(interval)
+            continue
         with out.open("a", encoding="utf-8") as handle:
             for xml in events:
                 event_id = event_record_id(xml)
                 if event_id in seen:
                     continue
-                seen.add(event_id)
+                seen[event_id] = None
+                total += 1
+                if len(seen) > MAX_SEEN:
+                    for old in list(seen)[: MAX_SEEN // 2]:
+                        del seen[old]
                 converted = convert_sysmon_event(xml)
                 for item in converted:
                     handle.write(json.dumps(item, ensure_ascii=False) + "\n")
                 if converted and on_events:
                     on_events(converted)
         if not follow:
-            return len(seen)
+            return total
         time.sleep(interval)
 
 
 def query_sysmon_xml(since_minutes):
+    # no events in the window is not an error (Get-WinEvent throws NoMatchingEventsFound,
+    # whose message is localised: match the error id instead)
     script = (
-        "$events = Get-WinEvent -FilterHashtable @{"
+        "try { $events = Get-WinEvent -FilterHashtable @{"
         f"LogName='{SYSMON_LOG}'; StartTime=(Get-Date).AddMinutes(-{int(since_minutes)})"
-        "} -ErrorAction Stop; "
+        "} -ErrorAction Stop } catch { "
+        "if ($_.FullyQualifiedErrorId -like 'NoMatchingEventsFound*') { exit 0 } else { throw } }; "
         "$events | ForEach-Object { $_.ToXml(); '---ANTIAI-EVENT---' }"
     )
     proc = subprocess.run(
