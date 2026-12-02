@@ -24,6 +24,13 @@ def test_lsass_alert_needs_memory_read_access(engine):
     assert engine.ingest(_lsass(12))[0]["category"] == "lsass_access"  # replay without the field
 
 
+def test_windows_paths_are_understood_on_every_system():
+    from pyantiai.behavior import basename
+
+    assert basename("C:\Windows\System32\LSASS.EXE") == "lsass.exe"
+    assert basename("/usr/bin/tool") == "tool"
+
+
 def test_malformed_events_do_not_crash_the_engine(engine):
     assert engine.ingest({"type": "process.start", "pid": None, "ppid": "abc", "commandline": None}) == []
     assert engine.ingest({"type": "memory.api", "pid": "x"}) == []

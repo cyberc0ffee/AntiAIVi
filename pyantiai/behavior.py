@@ -1,6 +1,6 @@
 import json
 import re
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 from .severity import decide, signal
 
@@ -129,7 +129,8 @@ def remember(mapping, key, value):
 
 
 def basename(value):
-    return Path(str(value or "")).name.lower()
+    """File name of a Windows path, also when the events are analysed on Linux."""
+    return PureWindowsPath(str(value or "")).name.lower()
 
 
 def subject(pid, image):
