@@ -27,7 +27,7 @@ def test_lsass_alert_needs_memory_read_access(engine):
 def test_windows_paths_are_understood_on_every_system():
     from pyantiai.behavior import basename
 
-    assert basename("C:\Windows\System32\LSASS.EXE") == "lsass.exe"
+    assert basename(r"C:\Windows\System32\LSASS.EXE") == "lsass.exe"
     assert basename("/usr/bin/tool") == "tool"
 
 
