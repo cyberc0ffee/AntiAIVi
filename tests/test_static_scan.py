@@ -45,3 +45,22 @@ def test_entropy():
     assert entropy(b"") == 0.0
     assert entropy(b"a" * 100) == 0.0
     assert round(entropy(bytes(range(256)) * 4), 6) == 8.0
+
+
+def _minimal_pe(extra=b""):
+    header = bytearray(0x40)
+    header[0:2] = b"MZ"
+    header[0x3C:0x40] = (0x40).to_bytes(4, "little")
+    return bytes(header) + b"PE\0\0" + bytes(20) + extra
+
+
+def test_packer_marker_is_counted_once(scanner, tmp_path):
+    path = tmp_path / "packed.exe"
+    path.write_bytes(_minimal_pe(b"UPX0 UPX1"))
+    signals = scanner.scan_file(path)["signals"]
+    assert [item["category"] for item in signals] == ["packer_marker"]
+    assert decide(path, signals)["score"] == 30
+    # a text file that merely mentions UPX is not an executable: no signal
+    text = tmp_path / "notes.txt"
+    text.write_text("compressed with UPX0/UPX1", encoding="utf-8")
+    assert scanner.scan_file(text)["signals"] == []

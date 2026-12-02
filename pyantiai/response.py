@@ -18,6 +18,9 @@ QUARANTINE_FORMAT = "xor-v1"
 QUARANTINE_SUFFIX = ".quarantined"
 KEY_SIZE = 64
 CHUNK_SIZE = 1024 * 1024  # a multiple of KEY_SIZE, so the key stays aligned across chunks
+# Automatic quarantine only from "suspend" upwards: below it heuristics alone (packers,
+# common API imports) would move legitimate programs. Lower scores are only reported.
+AUTO_QUARANTINE_MIN_SCORE = 70
 
 
 def apply_response(detection, file_path=None, quarantine=False, state_dir=DEFAULT_STATE_DIR):
@@ -29,7 +32,7 @@ def apply_response(detection, file_path=None, quarantine=False, state_dir=DEFAUL
         actions.append({"type": "suspend_process", "status": "planned", "note": "OS enforcement is not enabled in the Python prototype."})
     elif action == "kill_quarantine":
         actions.append({"type": "terminate_process", "status": "planned", "note": "OS enforcement is not enabled in the Python prototype."})
-    if action != "allow" and quarantine and file_path:
+    if quarantine and file_path and int(detection.get("score") or 0) >= AUTO_QUARANTINE_MIN_SCORE:
         try:
             metadata = quarantine_file(file_path, detection, state_dir)
             actions.append({"type": "quarantine_file", "status": "completed", "metadata": metadata})

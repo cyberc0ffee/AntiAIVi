@@ -118,3 +118,12 @@ def test_corrupt_detection_history_is_kept_aside(tmp_path):
     store.add_result({"file": "x", "detection": {"score": 50}, "actions": []})
     assert len(store.list()) == 1
     assert len(list(tmp_path.glob("detections.json.corrupt-*"))) == 1
+
+
+def test_only_high_scores_are_quarantined_automatically(suspicious_file, state_dir):
+    monitor = {"score": 45, "severity": "high", "action": "monitor"}
+    actions = apply_response(monitor, file_path=suspicious_file, quarantine=True, state_dir=state_dir)
+    assert actions == [{"type": "monitor", "status": "planned"}]
+    assert suspicious_file.exists()  # only reported: heuristics alone also match legitimate tools
+    actions = apply_response(DETECTION, file_path=suspicious_file, quarantine=True, state_dir=state_dir)
+    assert actions[-1]["status"] == "completed" and not suspicious_file.exists()

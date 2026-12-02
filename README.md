@@ -49,8 +49,10 @@ area without stopping protection. Right-click the AntiAiVi icon to open the wind
 start or stop protection, or exit. Settings are stored locally in
 `.antiai/desktop.json`.
 
-When automatic quarantine is enabled, every subsequent file detection (score 40 or
-higher) is moved to `.antiai/quarantine_py`. Quarantined files are stored XOR-ed with a
+When automatic quarantine is enabled, every subsequent detection with a score of 70 or
+higher (action `suspend` or `kill_quarantine`) is moved to `.antiai/quarantine_py`; scores
+from 40 to 69 are only reported, because heuristics alone (packers, common API imports)
+also match legitimate programs. They can be moved to quarantine by hand from the console. Quarantined files are stored XOR-ed with a
 random per-file key, without their name or extension: they cannot be opened or run by
 mistake and other antivirus products do not see the original bytes. This neutralises the
 file; it does not keep it secret (the key is in the metadata next to it). A file that is

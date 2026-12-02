@@ -9,8 +9,14 @@
       "score": 55,
       "match": "all",
       "patterns": [
-        { "text": "DownloadString", "nocase": true },
-        { "text": "IEX", "nocase": true }
+        {
+          "text": "DownloadString",
+          "nocase": true
+        },
+        {
+          "text": "IEX",
+          "nocase": true
+        }
       ]
     },
     {
@@ -21,8 +27,14 @@
       "score": 45,
       "match": "any",
       "patterns": [
-        { "regex": "-e(nc|ncodedcommand)?\\s+[A-Za-z0-9+/=]{20,}", "nocase": true },
-        { "text": "FromBase64String", "nocase": true }
+        {
+          "regex": "-e(nc|ncodedcommand)?\\s+[A-Za-z0-9+/=]{20,}",
+          "nocase": true
+        },
+        {
+          "text": "FromBase64String",
+          "nocase": true
+        }
       ]
     },
     {
@@ -33,8 +45,14 @@
       "score": 50,
       "match": "all",
       "patterns": [
-        { "text": "ActiveXObject", "nocase": true },
-        { "text": "MSXML2.XMLHTTP", "nocase": true }
+        {
+          "text": "ActiveXObject",
+          "nocase": true
+        },
+        {
+          "text": "MSXML2.XMLHTTP",
+          "nocase": true
+        }
       ]
     },
     {
@@ -45,23 +63,14 @@
       "score": 35,
       "match": "all",
       "patterns": [
-        { "text": "certutil", "nocase": true },
-        { "text": "-urlcache", "nocase": true }
-      ]
-    },
-    {
-      "id": "packer_markers",
-      "name": "Common Packer Markers",
-      "category": "Packed",
-      "severity": "medium",
-      "score": 30,
-      "match": "any",
-      "patterns": [
-        { "text": "UPX0", "nocase": false },
-        { "text": "UPX1", "nocase": false },
-        { "text": "Themida", "nocase": true },
-        { "text": "VMProtect", "nocase": true },
-        { "text": "ASPack", "nocase": true }
+        {
+          "text": "certutil",
+          "nocase": true
+        },
+        {
+          "text": "-urlcache",
+          "nocase": true
+        }
       ]
     }
   ]

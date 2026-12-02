@@ -161,7 +161,7 @@ class DesktopApp:
         self.minimized_var = tk.BooleanVar(value=self.config.start_minimized)
         ttk.Checkbutton(
             protection_panel,
-            text="Sposta automaticamente le minacce in quarantena (non elimina i file)",
+            text="Sposta automaticamente in quarantena le minacce con punteggio 70 o più (non elimina i file)",
             variable=self.quarantine_var,
             command=self._on_quarantine_changed,
         ).pack(anchor="w")

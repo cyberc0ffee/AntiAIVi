@@ -18,7 +18,7 @@ class VirusTotalClient:
         self.api_key = api_key or os.environ.get("VIRUSTOTAL_API_KEY") or config.get("api_key", "")
         self.base_url = config.get("base_url", "https://www.virustotal.com/api/v3").rstrip("/")
         self.timeout = float(config.get("timeout_ms", 15000)) / 1000.0
-        self.minimum_malicious = int(config.get("minimum_malicious", 1))
+        self.minimum_malicious = int(config.get("minimum_malicious", 3))
         self.minimum_suspicious = int(config.get("minimum_suspicious", 3))
         if self.enabled and (not self.api_key or "INSERISCI_LA_TUA_CHIAVE" in self.api_key):
             raise RuntimeError("Chiave API VirusTotal mancante. Inseriscila nella finestra di configurazione.")
